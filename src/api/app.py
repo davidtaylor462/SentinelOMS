@@ -21,6 +21,7 @@ from agents.state import IncidentResult
 from integrations.jira_client import JiraClient
 from integrations.pagerduty_client import PagerDutyClient
 from integrations.slack_notifier import SlackNotifier
+from observability.tracer import build_tracer
 
 _KNOWLEDGE_BASE = Path(__file__).resolve().parents[2] / "knowledge_base"
 _ERRORS = {
@@ -38,7 +39,7 @@ class DecisionRequest(BaseModel):
 def _default_pipeline() -> Pipeline:
     oms = OmsClient(httpx.Client(base_url=os.environ.get("OMS_URL", "http://127.0.0.1:8000"), timeout=10))
     return Pipeline(oms, build_model(os.environ), HybridRetriever(_KNOWLEDGE_BASE), jira=JiraClient(),
-                    slack=SlackNotifier(), pagerduty=PagerDutyClient(),
+                    slack=SlackNotifier(), pagerduty=PagerDutyClient(), tracer=build_tracer(os.environ),
                     checkpoint_path=os.environ.get("SENTINEL_CHECKPOINTS", "sentinel_checkpoints.sqlite"))
 
 

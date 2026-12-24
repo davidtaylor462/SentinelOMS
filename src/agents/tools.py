@@ -4,6 +4,7 @@ import json
 
 from guardrails.injection_detector import detect_injection
 from guardrails.pii_scrubber import Scrubber
+from observability.tracer import Tracer
 
 from .oms_client import OmsCallError, OmsClient
 
@@ -15,6 +16,7 @@ def _spec(name: str, description: str, **properties) -> dict:
 
 
 _STRING = {"type": "string"}
+MAX_CALLS = 20  # per incident; a runbook needs about five
 
 SPECS = [
     _spec("get_order_lifecycle", "Read the order: status, fulfillment node, lines, shipments and SLA.",
@@ -54,7 +56,8 @@ def project_order(order: dict) -> dict:
 class ReadTools:
     specs = SPECS
 
-    def __init__(self, oms: OmsClient, scrubber: Scrubber, order: dict):
+    def __init__(self, oms: OmsClient, scrubber: Scrubber, order: dict, tracer: Tracer | None = None):
+        self.tracer = tracer or Tracer()
         self.oms = oms
         self.scrubber = scrubber
         self.order = order
@@ -62,8 +65,20 @@ class ReadTools:
         self.shown: list = []  # the redacted copies the model saw
         self.flags: list[str] = []
         self.unreachable = False
+        self.calls = 0
 
     def call(self, name: str, args: dict) -> tuple[str, bool]:
+        # The model chose `name`, so only known names may label a span.
+        known = name if name in {s["name"] for s in self.specs} else "unknown"
+        with self.tracer.span(f"tool.{known}") as span:
+            content, is_error = self._call(name, args)
+            span.set_attribute("success", not is_error)
+            return content, is_error
+
+    def _call(self, name: str, args: dict) -> tuple[str, bool]:
+        self.calls += 1
+        if self.calls > MAX_CALLS:
+            return "Refused: tool call limit reached for this incident.", True
         skus = {line["sku"] for line in self.order["lines"]}
         order_id = self.order["order_id"]
         try:

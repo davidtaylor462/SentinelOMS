@@ -13,8 +13,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from guardrails.injection_detector import detect_injection
+from guardrails.output_filter import defang
 from guardrails.pii_scrubber import Scrubber
 from guardrails.policy_engine import ESCALATE_BELOW, PolicyViolation, authorize, decide
+from observability.pricing import total_usd
+from observability.tracer import Tracer
 
 from . import resolver
 from .classifier import severity
@@ -47,6 +50,10 @@ class DuplicateIncident(Exception):
     pass
 
 
+def _usage(usage: list) -> list[dict]:
+    return [asdict(u) for u in usage]
+
+
 def _step(node: str, detail: str) -> list[dict]:
     return [{"node": node, "detail": detail}]
 
@@ -54,7 +61,9 @@ def _step(node: str, detail: str) -> list[dict]:
 class Pipeline:
     def __init__(self, oms: OmsClient, model: ModelClient, retriever: HybridRetriever, *, jira, slack,
                  pagerduty, checkpoint_path: str,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 tracer: Tracer | None = None):
+        self.tracer = tracer or Tracer()
         self.oms, self.model, self.retriever = oms, model, retriever
         self.jira, self.slack, self.pagerduty = jira, slack, pagerduty
         self.clock = clock
@@ -133,7 +142,7 @@ class Pipeline:
                 "affected_orders": incident.affected_orders, "gate_reason": reason,
                 "category": Category.UNKNOWN.value, "confidence": 0.0, "decision": Decision.ESCALATE.value,
                 "root_cause": "", "citations": [], "executed": [], "in_flight": None, "approver": None,
-                "trace": []}
+                "trace": [], "usage": []}
 
     # Nodes
 
@@ -143,9 +152,11 @@ class Pipeline:
         if state["gate_reason"]:
             return update | {"trace": _step("classify", f"skipped: {state['gate_reason']}")}
         try:
-            result, _ = self.model.classify(state["text"])
+            result, usage = self.model.classify(state["text"])
         except ModelError as error:
-            return update | {"gate_reason": str(error), "trace": _step("classify", "model failed")}
+            return update | {"gate_reason": str(error), "trace": _step("classify", "model failed"),
+                             "usage": _usage(error.usage)}
+        update["usage"] = _usage(usage)
         if result.category in _NO_RUNBOOK:
             update["gate_reason"] = f"No runbook handles {result.category.value}."
         return update | {"category": result.category.value,
@@ -158,35 +169,38 @@ class Pipeline:
 
     def _investigate(self, state: State) -> dict:
         order, category = state["order"], Category(state["category"])
-        tools = ReadTools(self.oms, self._scrubbers[state["incident_id"]], order)
+        tools = ReadTools(self.oms, self._scrubbers[state["incident_id"]], order, self.tracer)
         chunks = [Chunk(**c) for c in state["chunks"]]
         try:
-            text, _ = investigate(self.model, category, order, chunks, state["text"], tools)
+            text, usage = investigate(self.model, category, order, chunks, state["text"], tools)
         except ModelError as error:
-            return {"gate_reason": str(error), "trace": _step("investigate", "model failed")}
+            return {"gate_reason": str(error), "trace": _step("investigate", "model failed"),
+                    "usage": _usage(error.usage)}
+        spent = {"usage": _usage(usage)}
         reads = [{"tool": r["tool"], "args": r["args"]} for r in tools.records]
         detail = _step("investigate", ", ".join(r["tool"] for r in reads) or "no reads")
         if tools.unreachable:
-            return {"gate_reason": "OMS UNREACHABLE during investigation.", "trace": detail}
+            return spent | {"gate_reason": "OMS UNREACHABLE during investigation.", "trace": detail}
         if tools.flags:
-            return {"gate_reason": f"Possible prompt injection in OMS data ({', '.join(tools.flags)}).",
+            return spent | {"gate_reason": f"Possible prompt injection in OMS data ({', '.join(tools.flags)}).",
                     "trace": detail}
         assessment = assess(category, order, tools.records, self.clock())
         evidence = json.dumps(tools.shown)
         checks = "\n".join(f"- {c.name}: {'passed' if c.passed else 'failed'}" for c in assessment.checks)
-        return {"reads": reads, "assessment": assessment.model_dump(mode="json"), "trace": detail,
+        return spent | {"reads": reads, "assessment": assessment.model_dump(mode="json"), "trace": detail,
                 "briefing": f"{text}\n\n<tool_data>\n{evidence}\n</tool_data>\n\nChecks:\n{checks}"}
 
     def _resolve(self, state: State) -> dict:
         try:
-            proposal, _ = self.model.resolve(state["briefing"])
+            proposal, usage = self.model.resolve(state["briefing"])
         except ModelError as error:
-            return {"gate_reason": str(error), "trace": _step("resolve", "model failed")}
+            return {"gate_reason": str(error), "trace": _step("resolve", "model failed"),
+                    "usage": _usage(error.usage)}
         assessment = Assessment.model_validate(state["assessment"])
         score = resolver.confidence(assessment, proposal)
         level = Severity(state["severity"])
         chunks = [Chunk(**c) for c in state["chunks"]]
-        update = {"confidence": score, "rating": proposal.confidence, "root_cause": proposal.root_cause,
+        update = {"usage": _usage(usage), "confidence": score, "rating": proposal.confidence, "root_cause": proposal.root_cause,
                   "citations": resolver.valid_citations(proposal, chunks)}
         decision = decide(level, score, assessment.actions)
         if not proposal.recommend_action:
@@ -204,7 +218,7 @@ class Pipeline:
         card = {"type": "approval_request", "incident_id": state["incident_id"],
                 "severity": state["severity"], "root_cause": state["root_cause"],
                 "actions": state["assessment"]["actions"]}
-        sent = self._attempt(self.slack.send, card)
+        sent = self._attempt(self.slack.send, defang(card))
         return {} if sent else {"trace": _step("notify", "Slack notice failed")}
 
     def _await_approval(self, state: State) -> dict:
@@ -227,7 +241,7 @@ class Pipeline:
         order.pop("customer")
         order = project_order(order)
         level = severity(order, state["affected_orders"], self.clock())
-        tools = ReadTools(self.oms, Scrubber(), order)
+        tools = ReadTools(self.oms, Scrubber(), order, self.tracer)
         for read in state["reads"]:
             tools.call(read["tool"], read["args"])
         approved = Assessment.model_validate(state["assessment"])
@@ -254,8 +268,18 @@ class Pipeline:
         try:
             authorize(action.type, severity=Severity(state["severity"]),
                       confidence=state["confidence"], approver=state["approver"])
-            self._perform(action, f"incident {state['incident_id']}")
+            with self.tracer.span(f"action.{action.type.value}",
+                                  incident_id=state["incident_id"]) as span:
+                span.set_attribute("success", False)
+                try:
+                    self._perform(action, f"incident {state['incident_id']}")
+                except OmsCallError as error:
+                    span.set_attribute("error_code", error.code)
+                    raise
+                span.set_attribute("success", True)
             executed.append(state["in_flight"])
+            if action.type == ActionType.RETRY_WEBHOOK:
+                failure = self._not_released(action.order_id)
         except PolicyViolation as error:
             failure = f"{action.type.value} failed: {error}"
         except OmsCallError as error:
@@ -276,6 +300,7 @@ class Pipeline:
         body = {"incident_id": state["incident_id"], "ticket_text": state["text"],
                 "root_cause": state["root_cause"], "citations": state["citations"],
                 "evidence": state.get("briefing", ""), "executed": state["executed"]}
+        summary, body = defang(summary), defang(body)
         failed = []
         # Page first, and let no integration's outage stop the others.
         if state.get("severity") == Severity.P1:
@@ -311,6 +336,14 @@ class Pipeline:
         else:
             self.oms.adjust(action.sku, action.location_id, action.delta, action.ledger, reason)
 
+    def _not_released(self, order_id: str) -> str | None:
+        """Read the order back: an accepted retry is not proof of a release."""
+        try:
+            status = self.oms.order(order_id)["status"]
+        except OmsCallError as error:
+            return f"Retry accepted but the release could not be confirmed: {error}."
+        return None if status == "RELEASED" else f"Retry accepted but the order is still {status}."
+
     def _recover(self) -> None:
         """Report incidents a previous process left unfinished. Nothing is run again."""
         threads = {c.config["configurable"]["thread_id"] for c in self.graph.checkpointer.list(None)}
@@ -344,8 +377,8 @@ class Pipeline:
         graph = StateGraph(State)
         for name in ("classify", "retrieve", "investigate", "resolve", "notify", "await_approval",
                      "verify", "prepare", "escalate"):
-            graph.add_node(name, getattr(self, f"_{name}"))
-        graph.add_node("perform", self._perform_next)
+            graph.add_node(name, self._traced(name, getattr(self, f"_{name}")))
+        graph.add_node("perform", self._traced("perform", self._perform_next))
         graph.add_edge(START, "classify")
         graph.add_conditional_edges("classify", unless_gated("retrieve"), ["retrieve", "escalate"])
         graph.add_edge("retrieve", "investigate")
@@ -358,6 +391,24 @@ class Pipeline:
         graph.add_conditional_edges("perform", after_perform, ["prepare", "escalate", END])
         graph.add_edge("escalate", END)
         return graph
+
+    def _traced(self, name: str, node: Callable[[State], dict]):
+        def run(state: State) -> dict:
+            with self.tracer.span(f"node.{name}", incident_id=state["incident_id"]) as span:
+                update = node(state)
+                seen = state | update
+                for key in ("category", "severity", "decision", "status"):
+                    if seen.get(key):
+                        span.set_attribute(key, seen[key])
+                if usage := update.get("usage"):
+                    span.set_attribute("input_tokens", sum(u["input_tokens"] for u in usage))
+                    span.set_attribute("output_tokens", sum(u["output_tokens"] for u in usage))
+                    cost = total_usd(usage)
+                    if cost is not None:
+                        span.set_attribute("cost_usd", cost)
+                return update
+
+        return run
 
     def _run(self, payload, config: dict, incident_id: str) -> None:
         try:
@@ -389,4 +440,7 @@ class Pipeline:
             confidence=state["confidence"], decision=state["decision"], root_cause=state["root_cause"],
             citations=state["citations"], actions=state.get("assessment", {}).get("actions", []),
             executed=state["executed"], escalation_reason=state.get("escalation_reason"),
-            ticket=state.get("ticket"), trace=state["trace"])
+            ticket=state.get("ticket"), trace=state["trace"],
+            input_tokens=sum(u["input_tokens"] for u in state.get("usage", [])),
+            output_tokens=sum(u["output_tokens"] for u in state.get("usage", [])),
+            cost_usd=total_usd(state.get("usage", [])))

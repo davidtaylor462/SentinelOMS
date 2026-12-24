@@ -53,12 +53,12 @@ class LiveModel:
             response = self._send(
                 self.client.beta.messages.create, model=self.model, max_tokens=MAX_TOKENS,
                 system=_INVESTIGATE, messages=messages, tools=tools.specs,
-                output_config={"effort": "medium"}, **_FALLBACK)
+                output_config={"effort": "medium"}, spent=usage, **_FALLBACK)
             usage.append(_usage(response))
             if response.stop_reason == "end_turn":
                 return usage
             if response.stop_reason != "tool_use":
-                raise ModelError(f"Investigation stopped early: {response.stop_reason}.")
+                raise ModelError(f"Investigation stopped early: {response.stop_reason}.", usage)
             results = []
             served, echo = _after_fallback(response.content)
             for block in served:
@@ -68,7 +68,7 @@ class LiveModel:
                                     "content": f"<tool_data>\n{content}\n</tool_data>"})
             messages = messages + [{"role": "assistant", "content": echo},
                                    {"role": "user", "content": results}]
-        raise ModelError(f"Investigation did not finish within {MAX_TURNS} turns.")
+        raise ModelError(f"Investigation did not finish within {MAX_TURNS} turns.", usage)
 
     def _parse(self, schema, system: str, prompt: str, *, output_config: dict, **options):
         # Not `messages.parse`: it reads the first text block, which after a fallback
@@ -81,19 +81,19 @@ class LiveModel:
         served, _ = _after_fallback(response.content)
         text = next((b.text for b in reversed(served) if b.type == "text"), None)
         if response.stop_reason != "end_turn" or text is None:
-            raise ModelError(f"No usable answer: {response.stop_reason}.")
+            raise ModelError(f"No usable answer: {response.stop_reason}.", [_usage(response)])
         try:
             return schema.model_validate_json(text), [_usage(response)]
         except ValueError as error:
-            raise ModelError(f"The answer did not match {schema.__name__}.") from error
+            raise ModelError(f"The answer did not match {schema.__name__}.", [_usage(response)]) from error
 
     @staticmethod
-    def _send(method, **request):
+    def _send(method, spent: list | None = None, **request):
         try:
             return method(**request)
         # TypeError is what the SDK raises when it finds no credentials.
         except (anthropic.AnthropicError, ValueError, TypeError) as error:
-            raise ModelError(f"Model call failed: {type(error).__name__}: {error}") from error
+            raise ModelError(f"Model call failed: {type(error).__name__}: {error}", spent) from error
 
 
 def _after_fallback(content: list) -> tuple[list, list]:

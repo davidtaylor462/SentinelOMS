@@ -82,10 +82,16 @@ def assess(category: Category, order: dict, records: list[dict], now: datetime) 
                           delta=p["pos_on_hand"] - p[ledger])
                    for sku, p in drifted for ledger in ("on_hand", "ecom_on_hand")
                    if p["pos_on_hand"] != p[ledger]]
+        elsewhere = {loc for (sku, loc), p in stock.items()
+                     if sku in wanted and p["pos_on_hand"] != p["ecom_on_hand"]}
+        scanned = {r["args"].get("sku") for r in records
+                   if r["tool"] == "check_inventory_atp" and r["args"].get("warehouse_id") is None}
         oversold = any(p["pos_on_hand"] - p["reserved"] < 0 for _, p in drifted)
         return _result(
             [("ATP is negative at node", short, True),
              ("POS and e-commerce ledgers differ", drifted, True),
+             ("drift is confirmed at one location only",
+              len(elsewhere) <= 1 and set(wanted) <= scanned, True),
              ("sync failure logged", any(e["event"] == "pos.sync_failed" for e in logs), False)],
             actions, oversold, "Stock is still oversold after correction." if oversold else None)
 

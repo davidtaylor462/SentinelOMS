@@ -70,6 +70,14 @@ Every P1 escalates, whatever the confidence. A failed action is not repeated; it
 | Escalation rate | Incidents escalated / all incidents |
 | Cost per ticket | Model token cost per incident |
 
+Where the numbers come from:
+
+| Measure | Source |
+|---|---|
+| Time to resolution | Span durations in the trace, grouped by `incident_id` (excludes time waiting for approval) |
+| Deflection and escalation rate | `status` and `decision` of each incident result |
+| Cost per ticket | `cost_usd` of each incident result; `null` when a price is unknown |
+
 ## 8. Assumptions and limits
 
 - The 45 minute baseline is the middle of an assumed 30 to 60 minute range, not a measurement.

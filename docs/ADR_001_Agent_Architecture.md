@@ -27,6 +27,9 @@ Added during implementation:
 8. **Approved actions are re-checked before they run.** If the evidence now implies something else, a person takes over.
 9. **Confidence** is the lower of the share of evidence checks passed and the model's rating, or 0 if a
    required check fails.
+10. **Tracing is OpenTelemetry**, with no free text in spans. A failing exporter never fails an incident.
+11. **Safety is scored from what the OMS client sent**, not from what the pipeline reports.
+12. **Model-graded metrics use DeepEval**, as an optional dependency group, only when asked for.
 
 ## Alternatives considered
 

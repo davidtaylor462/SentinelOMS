@@ -9,6 +9,8 @@ dependencies = [
     "httpx>=0.29.0",
     "langgraph>=1.3.6",
     "langgraph-checkpoint-sqlite>=3.2.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
     "presidio-analyzer>=2.2.366",
     "presidio-anonymizer>=2.2.366",
     "pydantic>=2.14.4",
@@ -22,10 +24,16 @@ dev = [
     "httpx>=0.29.0",
     "pytest>=9.2.0",
 ]
+evals = [
+    "deepeval>=3",
+]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
-testpaths = ["tests"]
+pythonpath = ["src", "."]
+testpaths = ["tests", "evals"]
+python_files = ["test_*.py", "*_test.py"]
+# DeepEval's plugins (optional `evals` group) load at startup, before telemetry can be switched off.
+addopts = "-p no:deepeval -p no:asyncio"
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
 [tool.uv.sources]

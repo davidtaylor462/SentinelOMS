@@ -34,6 +34,7 @@ class State(TypedDict, total=False):
     ticket: str | None
     status: str
     trace: Annotated[list[dict], operator.add]
+    usage: Annotated[list[dict], operator.add]  # model, input_tokens, output_tokens
 
 
 class IncidentResult(BaseModel):
@@ -51,3 +52,6 @@ class IncidentResult(BaseModel):
     escalation_reason: str | None
     ticket: str | None
     trace: list[dict]
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None  # None when a model's price is not known

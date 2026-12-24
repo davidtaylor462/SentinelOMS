@@ -2,3 +2,6 @@
 __pycache__/
 .env
 sentinel_checkpoints.sqlite*
+traces.jsonl
+evals/results/
+.deepeval/

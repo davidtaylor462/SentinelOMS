@@ -20,6 +20,10 @@ class Usage:
 class ModelError(Exception):
     """The model gave no usable answer. The incident goes to a person."""
 
+    def __init__(self, message: str, usage: list | None = None):
+        super().__init__(message)
+        self.usage = usage or []  # tokens spent before the failure
+
 
 class ToolBox(Protocol):
     specs: list[dict]
