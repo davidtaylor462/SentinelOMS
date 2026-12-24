@@ -76,7 +76,7 @@ class Scrubber:
     def redact(self, text: str, *, prose: bool = True) -> str:
         for value in sorted(self._known, key=len, reverse=True):
             pattern = rf"(?<!\w){re.escape(value)}(?!\w)"
-            text = re.sub(pattern, lambda m: self._token(self._known[value], m.group()), text, flags=re.I)
+            text = re.sub(pattern, lambda m, kind=self._known[value]: self._token(kind, m.group()), text, flags=re.I)
         for pattern in self._phones:
             text = self._replace(text, [(*m.span(), "PHONE") for m in pattern.finditer(text)])
         for kind, pattern in _PATTERNS:

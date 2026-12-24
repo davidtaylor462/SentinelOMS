@@ -1,7 +1,10 @@
 import json
+import sqlite3
+import threading
 
 import httpx
 import pytest
+from langgraph.checkpoint.sqlite import SqliteSaver
 
 from agents.graph import DuplicateIncident, NotAwaitingApproval, Pipeline, UnknownIncident
 from agents.llm import ModelError
@@ -235,3 +238,73 @@ def test_no_customer_data_leaves(make, store, tmp_path):
                        f'card_last4": "{store.payments[order_id].card_last4}'):
             assert secret not in sent, secret
             assert secret.encode() not in stored, secret
+
+
+def test_a_failing_step_listener_does_not_fail_the_incident(pipeline):
+    def broken(step):
+        raise ConnectionError("viewer went away")
+
+    result = pipeline.submit(Incident(incident_id="s1", text=TICKETS["stuck"]), on_step=broken)
+    assert result.status == "RESOLVED"
+
+
+class BreakableSaver(SqliteSaver):
+    broken = False
+
+    def get_tuple(self, config):
+        self._check()
+        return super().get_tuple(config)
+
+    def put(self, *args):
+        self._check()
+        return super().put(*args)
+
+    def put_writes(self, *args, **kwargs):
+        self._check()
+        return super().put_writes(*args, **kwargs)
+
+    def _check(self):
+        if self.broken:
+            raise sqlite3.OperationalError("store gone")
+
+
+def test_a_store_outage_after_an_action_still_reaches_a_person(oms, retriever, now, tmp_path, monkeypatch):
+    saver = BreakableSaver(sqlite3.connect(tmp_path / "c.sqlite", check_same_thread=False))
+    jira, slack = JiraClient(), SlackNotifier()
+    pipeline = Pipeline(oms, SpyModel(), retriever, jira=jira, slack=slack, pagerduty=PagerDutyClient(),
+                        checkpoint_path="unused", checkpointer=saver, clock=lambda: now)
+    retry = oms.retry_webhook
+
+    def retry_then_lose_the_store(order_id):
+        retry(order_id)
+        saver.broken = True
+
+    monkeypatch.setattr(oms, "retry_webhook", retry_then_lose_the_store)
+    with pytest.raises(sqlite3.OperationalError):
+        submit(pipeline, TICKETS["stuck"])
+    assert len(slack.sent) == 1
+    assert "RETRY_WEBHOOK may have run" in slack.sent[0]["summary"]
+
+
+def test_reads_do_not_wait_for_a_running_investigation(make):
+    entered, release = threading.Event(), threading.Event()
+
+    class Slow(SpyModel):
+        def classify(self, text):
+            entered.set()
+            release.wait(10)
+            return super().classify(text)
+
+    pipeline = make(Slow())
+    run = threading.Thread(target=submit, args=(pipeline, TICKETS["stuck"]))
+    run.start()
+    assert entered.wait(10)
+    seen = []
+    read = threading.Thread(target=lambda: seen.append((pipeline.list(), pipeline.get("i1"))))
+    read.start()
+    read.join(3)
+    release.set()
+    run.join(10)
+    assert seen, "the read waited for the run"
+    listed, one = seen[0]
+    assert [r.status for r in listed] == ["INCOMPLETE"] and one.status == "INCOMPLETE"

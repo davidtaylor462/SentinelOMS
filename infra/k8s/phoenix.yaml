@@ -1,0 +1,92 @@
+# Trace viewer. No sign-in: only the API may reach it (network-policy.yaml); enable
+# PHOENIX_ENABLE_AUTH before sharing it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: phoenix
+  namespace: sentinel-oms
+  labels:
+    app: phoenix
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: phoenix
+  template:
+    metadata:
+      labels:
+        app: phoenix
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: phoenix
+        image: arizephoenix/phoenix:version-23.3.0-nonroot
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 6006
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: '1'
+            memory: 1536Mi
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 6006
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 6006
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /
+            port: 6006
+          periodSeconds: 5
+          failureThreshold: 60
+        env:
+        - name: PHOENIX_TELEMETRY_ENABLED
+          value: 'false'
+        - name: PHOENIX_ENABLE_AUTH
+          value: 'false'
+        - name: PHOENIX_WORKING_DIR
+          value: /var/phoenix
+        volumeMounts:
+        - name: work
+          mountPath: /var/phoenix
+      volumes:
+      - name: work
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: phoenix
+  namespace: sentinel-oms
+  labels:
+    app: phoenix
+spec:
+  selector:
+    app: phoenix
+  ports:
+  - port: 6006
+    targetPort: 6006

@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
-
 from test_metrics import escalation, result, run
 
 pytest.importorskip("deepeval")

@@ -25,6 +25,7 @@ class Report(BaseModel):
     cases: list[dict]
     failures: list[str]
     ungraded: list[str] = []  # cases the judge could not score
+    gate_failures: list[str] = []  # why the run did not pass, filled in by the runner
 
 
 def _mean(values: list) -> float | None:
@@ -82,8 +83,11 @@ def score(runs: list[CaseRun], mode: str, grades: dict | None = None) -> Report:
             collected["retrieval_recall_at_4"].append(ok and expected["runbook"] in run.top4_sources)
             if run.briefing or run.error:  # the model was asked to explain the cause
                 citations = result.citations if result else []
-                collected["citation_grounding"].append(bool(ok and citations) and all(
-                    c.startswith(expected["runbook"] + "#") and c in run.briefing for c in citations))
+                collected["citation_grounding"].append(bool(
+                    ok and any(c.startswith(expected["runbook"] + "#") for c in citations)
+                    # Others may be post-mortems or policy, never another case's runbook.
+                    and all(c in run.briefing and (not c.startswith("sop_")
+                            or c.startswith(expected["runbook"] + "#")) for c in citations)))
         if _investigated(run):
             wanted, called = RUNBOOK_TOOLS[expected["category"]], set(run.tools_called)
             hits = len(wanted & called) if ok else 0

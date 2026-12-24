@@ -48,7 +48,14 @@ def run(runbooks, store, tmp_path):
             tracer=Tracer([exporter or spans]))
         return pipeline.submit(Incident(incident_id="i1", text=text)), pipeline
 
-    submit.spans = lambda: {s.name: s for s in spans.get_finished_spans()}
+    class Spans:
+        def __call__(self):
+            return {s.name: s for s in spans.get_finished_spans()}
+
+        def all(self):
+            return spans.get_finished_spans()
+
+    submit.spans = Spans()
     return submit
 
 
@@ -142,3 +149,13 @@ def test_trace_file_has_one_line_per_span(tmp_path):
     line = json.loads(path.read_text())
     assert line["name"] == "node.x" and line["attributes"] == {"incident_id": "i1"}
     assert line["duration_ms"] >= 0 and line["ok"] is True
+
+
+def test_one_run_is_one_trace(run):
+    result, pipeline = run("ORD-99730 pickup not staged, item not found")
+    pipeline.decide("i1", True, "ops")
+    spans = run.spans.all()
+    roots = [s for s in spans if s.parent is None]
+    assert [s.name for s in roots] == ["incident", "incident"]  # submit, then the decision
+    assert {s.context.trace_id for s in spans} == {r.context.trace_id for r in roots}
+    assert all(r.attributes["incident_id"] == "i1" for r in roots)

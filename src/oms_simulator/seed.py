@@ -4,8 +4,17 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from .models import (
-    Authorization, Capture, Customer, FulfillmentType, InventoryPosition, LogEntry,
-    Order, OrderLine, OrderStatus, PaymentLedger, Shipment,
+    Authorization,
+    Capture,
+    Customer,
+    FulfillmentType,
+    InventoryPosition,
+    LogEntry,
+    Order,
+    OrderLine,
+    OrderStatus,
+    PaymentLedger,
+    Shipment,
 )
 
 

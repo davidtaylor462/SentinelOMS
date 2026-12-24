@@ -1,6 +1,7 @@
 """Graph state (JSON-serializable only, no customer data) and the public result."""
 
 import operator
+from datetime import datetime
 from typing import Annotated, TypedDict
 
 from pydantic import BaseModel
@@ -33,6 +34,9 @@ class State(TypedDict, total=False):
     escalation_reason: str | None
     ticket: str | None
     status: str
+    created_at: str
+    evidence: str  # the redacted tool data the model saw
+    processing_ms: Annotated[float, operator.add]  # node time, so approval waits are excluded
     trace: Annotated[list[dict], operator.add]
     usage: Annotated[list[dict], operator.add]  # model, input_tokens, output_tokens
 
@@ -55,3 +59,9 @@ class IncidentResult(BaseModel):
     input_tokens: int
     output_tokens: int
     cost_usd: float | None  # None when a model's price is not known
+    redacted_text: str = ""
+    evidence: str = ""
+    checks: list[dict] = []
+    created_at: datetime | None = None
+    processing_ms: float = 0.0
+    approver: str | None = None

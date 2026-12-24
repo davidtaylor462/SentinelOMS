@@ -1,6 +1,6 @@
-from agents.oms_client import OmsClient
-
 from test_pipeline import TICKETS, make, pipeline, submit  # noqa: F401
+
+from agents.oms_client import OmsClient
 
 
 def test_accepted_retry_that_does_not_release_escalates(make, oms):  # noqa: F811

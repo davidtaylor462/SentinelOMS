@@ -3,5 +3,7 @@ __pycache__/
 .env
 sentinel_checkpoints.sqlite*
 traces.jsonl
-evals/results/
+evals/results/*
+!evals/results/.gitkeep
+.streamlit/secrets.toml
 .deepeval/

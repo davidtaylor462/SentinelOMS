@@ -1,0 +1,87 @@
+# The simulated OMS. State is in memory, so one replica.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oms
+  namespace: sentinel-oms
+  labels:
+    app: oms
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oms
+  template:
+    metadata:
+      labels:
+        app: oms
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: oms
+        image: sentinel-oms:local
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          periodSeconds: 5
+          failureThreshold: 60
+        command:
+        - uvicorn
+        - oms_simulator.app:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+  strategy:
+    type: Recreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oms
+  namespace: sentinel-oms
+  labels:
+    app: oms
+spec:
+  selector:
+    app: oms
+  ports:
+  - port: 8000
+    targetPort: 8000

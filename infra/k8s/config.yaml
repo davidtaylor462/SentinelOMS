@@ -1,0 +1,12 @@
+# Nothing secret belongs here. Secrets are created by hand: see README.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sentinel-config
+  namespace: sentinel-oms
+data:
+  SENTINEL_LLM_MODE: offline
+  OMS_URL: http://oms:8000
+  SENTINEL_API_URL: http://api:8001
+  QDRANT_URL: http://qdrant:6333
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006

@@ -1,0 +1,15 @@
+# An allow-list: .git (which can hold credentials), .env, checkpoints and traces stay out.
+*
+!src
+!ui
+!.streamlit
+!knowledge_base
+!pyproject.toml
+!uv.lock
+**/__pycache__
+**/*.pyc
+# Again, inside the folders allowed above.
+**/.env*
+**/secrets.toml
+**/*.sqlite*
+**/traces*.jsonl

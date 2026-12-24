@@ -48,7 +48,7 @@ _ORDER_FIELDS = ("order_id", "status", "fulfillment_type", "fulfillment_node", "
 def project_order(order: dict) -> dict:
     """Only the fields the agent uses; anything else in an order may be unscreened free text."""
     return {k: order[k] for k in _ORDER_FIELDS} | {
-        "lines": [{"sku": l["sku"], "quantity": l["quantity"]} for l in order["lines"]],
+        "lines": [{"sku": line["sku"], "quantity": line["quantity"]} for line in order["lines"]],
         "shipments": [{k: s[k] for k in ("shipment_id", "status", "amount")} for s in order.get("shipments", [])],
     }
 

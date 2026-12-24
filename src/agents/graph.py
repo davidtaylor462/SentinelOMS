@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -62,20 +63,23 @@ class Pipeline:
     def __init__(self, oms: OmsClient, model: ModelClient, retriever: HybridRetriever, *, jira, slack,
                  pagerduty, checkpoint_path: str,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 tracer: Tracer | None = None):
+                 tracer: Tracer | None = None, checkpointer=None):
         self.tracer = tracer or Tracer()
         self.oms, self.model, self.retriever = oms, model, retriever
         self.jira, self.slack, self.pagerduty = jira, slack, pagerduty
         self.clock = clock
         self._lock = threading.Lock()
         self._scrubbers: dict[str, Scrubber] = {}  # token mappings stay in memory only
-        connection = sqlite3.connect(checkpoint_path, check_same_thread=False)
-        self.graph = self._build().compile(checkpointer=SqliteSaver(connection))
+        if checkpointer is None:
+            checkpointer = SqliteSaver(sqlite3.connect(checkpoint_path, check_same_thread=False))
+        self.graph = self._build().compile(checkpointer=checkpointer)
         self._recover()
 
     # Public operations
 
-    def submit(self, incident: Incident) -> IncidentResult:
+    def submit(self, incident: Incident,
+               on_step: Callable[[dict], None] | None = None) -> IncidentResult:
+        """`on_step` hears about each finished node; its failures are ignored."""
         with self._lock:
             config = self._config(incident.incident_id)
             if self.graph.get_state(config).values:
@@ -85,7 +89,7 @@ class Pipeline:
             except Exception as error:  # nothing unscreened is kept, but a person still hears of it
                 self._scrubbers[incident.incident_id] = Scrubber()
                 state = self._new_state(incident, "", None, f"Intake failed: {type(error).__name__}.")
-            self._run(state, config, incident.incident_id)
+            self._run(state, config, incident.incident_id, on_step)
             return self._result(incident.incident_id)
 
     def decide(self, incident_id: str, approved: bool, approver: str) -> IncidentResult:
@@ -98,9 +102,22 @@ class Pipeline:
             self._run(Command(resume=answer), self._config(incident_id), incident_id)
             return self._result(incident_id)
 
+    # Reads take no lock: they see the last saved step, so a long run never blocks them.
+
     def get(self, incident_id: str) -> IncidentResult:
-        with self._lock:
-            return self._result(incident_id)
+        return self._result(incident_id)
+
+    def list(self, status: str | None = None) -> "list[IncidentResult]":
+        """Every saved incident, newest first."""
+        results = []
+        for incident_id in self._saved_ids():
+            try:
+                results.append(self._result(incident_id))
+            except UnknownIncident:  # its first step is still being saved
+                pass
+        results.sort(key=lambda r: (r.created_at.isoformat() if r.created_at else "", r.incident_id),
+                     reverse=True)
+        return [r for r in results if status is None or r.status == status]
 
     # Gateway: everything here happens before anything is checkpointed
 
@@ -142,7 +159,8 @@ class Pipeline:
                 "affected_orders": incident.affected_orders, "gate_reason": reason,
                 "category": Category.UNKNOWN.value, "confidence": 0.0, "decision": Decision.ESCALATE.value,
                 "root_cause": "", "citations": [], "executed": [], "in_flight": None, "approver": None,
-                "trace": [], "usage": []}
+                "trace": [], "usage": [], "evidence": "", "processing_ms": 0.0,
+                "created_at": self.clock().isoformat()}
 
     # Nodes
 
@@ -163,7 +181,9 @@ class Pipeline:
                          "trace": _step("classify", f"{result.category.value}, {level.value}")}
 
     def _retrieve(self, state: State) -> dict:
-        chunks = self.retriever.search(state["text"], k=6, category=Category(state["category"]))
+        category = Category(state["category"])
+        chunks = (self.retriever.search(state["text"], k=6, category=category)
+                  + self.retriever.supporting(state["text"], category))
         return {"chunks": [asdict(c) for c in chunks],
                 "trace": _step("retrieve", ", ".join(c.id for c in chunks))}
 
@@ -188,6 +208,7 @@ class Pipeline:
         evidence = json.dumps(tools.shown)
         checks = "\n".join(f"- {c.name}: {'passed' if c.passed else 'failed'}" for c in assessment.checks)
         return spent | {"reads": reads, "assessment": assessment.model_dump(mode="json"), "trace": detail,
+                "evidence": evidence,
                 "briefing": f"{text}\n\n<tool_data>\n{evidence}\n</tool_data>\n\nChecks:\n{checks}"}
 
     def _resolve(self, state: State) -> dict:
@@ -200,7 +221,8 @@ class Pipeline:
         score = resolver.confidence(assessment, proposal)
         level = Severity(state["severity"])
         chunks = [Chunk(**c) for c in state["chunks"]]
-        update = {"usage": _usage(usage), "confidence": score, "rating": proposal.confidence, "root_cause": proposal.root_cause,
+        update = {"usage": _usage(usage), "confidence": score, "rating": proposal.confidence,
+                  "root_cause": proposal.root_cause,
                   "citations": resolver.valid_citations(proposal, chunks)}
         decision = decide(level, score, assessment.actions)
         if not proposal.recommend_action:
@@ -346,18 +368,25 @@ class Pipeline:
 
     def _recover(self) -> None:
         """Report incidents a previous process left unfinished. Nothing is run again."""
-        threads = {c.config["configurable"]["thread_id"] for c in self.graph.checkpointer.list(None)}
-        for incident_id in sorted(threads):
+        for incident_id in self._saved_ids():
             config = self._config(incident_id)
             snapshot = self.graph.get_state(config)
             state = snapshot.values
             if state and "status" not in state and "await_approval" not in snapshot.next:
                 self._abandon(state, config, "Processing was interrupted.")
 
-    def _abandon(self, state: State, config: dict, reason: str) -> None:
+    def _saved_ids(self) -> "list[str]":
+        return sorted({c.config["configurable"]["thread_id"] for c in self.graph.checkpointer.list(None)})
+
+    @staticmethod
+    def _interrupted(state: State, reason: str) -> str:
         if state.get("in_flight"):
             reason += (f" {state['in_flight']['type']} may have run; "
                        "check the OMS before repeating it.")
+        return reason
+
+    def _abandon(self, state: State, config: dict, reason: str) -> None:
+        reason = self._interrupted(state, reason)
         update = self._escalate(state | {"gate_reason": reason}) | {"gate_reason": reason, "in_flight": None}
         self.graph.update_state(config, update, as_node="escalate")
 
@@ -395,7 +424,9 @@ class Pipeline:
     def _traced(self, name: str, node: Callable[[State], dict]):
         def run(state: State) -> dict:
             with self.tracer.span(f"node.{name}", incident_id=state["incident_id"]) as span:
+                started = time.perf_counter()
                 update = node(state)
+                update = update | {"processing_ms": (time.perf_counter() - started) * 1000}
                 seen = state | update
                 for key in ("category", "severity", "decision", "status"):
                     if seen.get(key):
@@ -410,29 +441,57 @@ class Pipeline:
 
         return run
 
-    def _run(self, payload, config: dict, incident_id: str) -> None:
+    def _run(self, payload, config: dict, incident_id: str,
+             on_step: Callable[[dict], None] | None = None) -> None:
+        seen = {}
         try:
+            seen = dict(payload) if isinstance(payload, dict) else dict(self.graph.get_state(config).values)
+            # One root span per run, so its steps, tools and actions form one trace.
             # "sync" saves each step before the next starts, which recovery depends on.
-            self.graph.invoke(payload, config | {"recursion_limit": 100}, durability="sync")
+            with self.tracer.span("incident", incident_id=incident_id):
+                for chunk in self.graph.stream(payload, config | {"recursion_limit": 100},
+                                               stream_mode="updates", durability="sync"):
+                    for node, update in chunk.items():
+                        if not node.startswith("__") and update:
+                            seen.update(update)
+                    if on_step:
+                        self._report(chunk, on_step)
         except Exception as error:  # a crash must still reach a person
-            state = self.graph.get_state(config).values
+            reason = f"Processing failed: {type(error).__name__}."
+            try:
+                state = self.graph.get_state(config).values
+            except Exception:  # the store itself is gone: tell a person from what is in memory
+                if seen:
+                    self._escalate(seen | {"gate_reason": self._interrupted(seen, reason)})
+                raise
             if not state:
                 raise
-            self._abandon(state, config, f"Processing failed: {type(error).__name__}.")
+            self._abandon(state, config, reason)
+
+    def _report(self, chunk: dict, on_step: Callable[[dict], None]) -> None:
+        for node, update in chunk.items():
+            if node.startswith("__") or not update:
+                continue
+            detail = "; ".join(entry["detail"] for entry in update.get("trace", []))
+            self._attempt(on_step, {"node": node, "detail": detail, "ms": update["processing_ms"]})
 
     @staticmethod
     def _config(incident_id: str) -> dict:
         return {"configurable": {"thread_id": incident_id}}
 
-    def _awaiting(self, incident_id: str) -> bool:
+    def _snapshot(self, incident_id: str):
         snapshot = self.graph.get_state(self._config(incident_id))
-        if not snapshot.values:
+        if "incident_id" not in snapshot.values:
             raise UnknownIncident(f"No incident {incident_id}.")
-        return "await_approval" in snapshot.next
+        return snapshot
+
+    def _awaiting(self, incident_id: str) -> bool:
+        return "await_approval" in self._snapshot(incident_id).next
 
     def _result(self, incident_id: str) -> IncidentResult:
-        awaiting = self._awaiting(incident_id)
-        state = self.graph.get_state(self._config(incident_id)).values
+        snapshot = self._snapshot(incident_id)
+        state = snapshot.values
+        awaiting = "await_approval" in snapshot.next
         status = "AWAITING_APPROVAL" if awaiting else state.get("status", "INCOMPLETE")
         return IncidentResult(
             incident_id=incident_id, status=status, mode=state["mode"],
@@ -443,4 +502,7 @@ class Pipeline:
             ticket=state.get("ticket"), trace=state["trace"],
             input_tokens=sum(u["input_tokens"] for u in state.get("usage", [])),
             output_tokens=sum(u["output_tokens"] for u in state.get("usage", [])),
-            cost_usd=total_usd(state.get("usage", [])))
+            cost_usd=total_usd(state.get("usage", [])),
+            redacted_text=state["text"], evidence=state.get("evidence", ""),
+            checks=state.get("assessment", {}).get("checks", []), created_at=state.get("created_at"),
+            processing_ms=state.get("processing_ms", 0.0), approver=state.get("approver"))

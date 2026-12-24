@@ -1,0 +1,101 @@
+# Local demo: docker compose -f infra/docker-compose.yml up -d --build --wait
+# Dashboard http://127.0.0.1:8501, traces http://127.0.0.1:6006.
+name: sentinel-oms
+
+# One image for three services. Only `oms` builds it.
+x-app: &app
+  image: sentinel-oms:local
+  pull_policy: never
+  restart: unless-stopped
+
+x-health: &health
+  interval: 5s
+  timeout: 5s
+  retries: 40
+
+services:
+  oms:
+    <<: *app
+    pull_policy: build
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: ["uvicorn", "oms_simulator.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health')"]
+
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8001:8001"]
+    environment:
+      OMS_URL: http://oms:8000
+      # Offline unless you ask: a key in your shell alone never spends money.
+      SENTINEL_LLM_MODE: ${SENTINEL_LLM_MODE:-offline}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SENTINEL_TOKENS: ${SENTINEL_TOKENS:-}
+      DATABASE_URL: postgresql://sentinel:${POSTGRES_PASSWORD:-local-only-password}@postgres:5432/sentinel
+      QDRANT_URL: http://qdrant:6333
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
+    volumes: ["app-data:/data"]
+    depends_on:
+      oms: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      phoenix: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8001/health')"]
+
+  ui:
+    <<: *app
+    command: ["streamlit", "run", "ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    ports: ["127.0.0.1:8501:8501"]
+    environment:
+      SENTINEL_API_URL: http://api:8001
+      OMS_URL: http://oms:8000
+    volumes: ["../evals/results:/app/evals/results:ro"]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health')"]
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_DB: sentinel
+      # A documented local default. The database is not published outside the compose network.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-password}
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-U", "sentinel", "-d", "sentinel"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/6333"]
+
+  phoenix:
+    image: arizephoenix/phoenix:version-23.3.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:6006:6006"]
+    environment:
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      # No sign-in: reachable only from this machine, and spans carry no ticket or customer text.
+      PHOENIX_ENABLE_AUTH: "false"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "/usr/bin/python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:6006')"]
+
+volumes:
+  app-data:
+  postgres-data:

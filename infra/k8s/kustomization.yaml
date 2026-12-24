@@ -1,0 +1,13 @@
+# kubectl apply -k infra/k8s
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- namespace.yaml
+- config.yaml
+- oms.yaml
+- api.yaml
+- ui.yaml
+- postgres.yaml
+- qdrant.yaml
+- phoenix.yaml
+- network-policy.yaml

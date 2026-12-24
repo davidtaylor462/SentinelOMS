@@ -1,4 +1,5 @@
 import pytest
+from test_metrics import escalation, run
 
 from agents import graph
 from agents.llm_offline import OfflineModel
@@ -6,8 +7,6 @@ from evals import run_evals
 from evals.harness import load_cases, make_retriever, run_case
 from evals.metrics import gate, score
 from guardrails.output_filter import defang
-
-from test_metrics import escalation, run
 
 
 @pytest.fixture(scope="module")

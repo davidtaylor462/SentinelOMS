@@ -11,7 +11,10 @@ from contextlib import contextmanager
 from langgraph.errors import GraphBubbleUp
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import (
-    BatchSpanProcessor, SimpleSpanProcessor, SpanExporter, SpanExportResult,
+    BatchSpanProcessor,
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
 )
 from opentelemetry.trace import StatusCode
 

@@ -17,7 +17,6 @@ from agents.llm_offline import OfflineModel
 from .harness import ROOT, load_cases, make_retriever, run_case
 from .metrics import Report, gate, score
 
-
 # A rough per-case figure for the confirmation prompt: classify, investigate, resolve and two judge
 # metrics. Not measured; no live run has been made yet.
 _ESTIMATE_PER_CASE_USD = 0.12
@@ -100,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         if (retriever := _load_retriever()) is None:
             return 2
         report = score(run_cases(model, retriever), model.mode)
-    reasons = gate(report)
+    reasons = report.gate_failures = gate(report)
     out = args.out or ROOT / "evals" / "results" / f"{report.mode}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report.model_dump_json(indent=2) + "\n")

@@ -1,9 +1,8 @@
 import pytest
+from test_metrics import escalation, run
 
 from evals import run_evals
 from evals.metrics import gate, score
-
-from test_metrics import escalation, run
 
 NO_CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE")
 

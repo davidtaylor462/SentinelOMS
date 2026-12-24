@@ -8,7 +8,12 @@ from typing import Literal
 from . import seed
 from .errors import OmsError
 from .models import (
-    FulfillmentType, InventoryPosition, LogEntry, Order, OrderStatus, PaymentLedger,
+    FulfillmentType,
+    InventoryPosition,
+    LogEntry,
+    Order,
+    OrderStatus,
+    PaymentLedger,
 )
 
 Ledger = Literal["on_hand", "ecom_on_hand"]

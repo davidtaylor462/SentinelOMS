@@ -23,7 +23,7 @@ investigate through OMS APIs, then retry, request approval or escalate.
 **Out of scope:** refunds, cancellations, payment capture or reauthorization, and connections to real
 OMS, Jira, Slack or PagerDuty systems.
 
-**Simulated:** the OMS, its data and logs, and (from Phase 2) the Jira and Slack integrations.
+**Simulated:** the OMS, its data and logs, and the Jira, Slack and PagerDuty integrations.
 
 ## 4. Use cases
 
@@ -74,7 +74,8 @@ Where the numbers come from:
 
 | Measure | Source |
 |---|---|
-| Time to resolution | Span durations in the trace, grouped by `incident_id` (excludes time waiting for approval) |
+| Time to resolution | `processing_ms` of each incident result (excludes time waiting for approval) |
+| Time saved | 45 minutes per resolved incident, less processing time |
 | Deflection and escalation rate | `status` and `decision` of each incident result |
 | Cost per ticket | `cost_usd` of each incident result; `null` when a price is unknown |
 

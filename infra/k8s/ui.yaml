@@ -1,0 +1,97 @@
+# Sets no API token: each user types their own.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ui
+  namespace: sentinel-oms
+  labels:
+    app: ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ui
+  template:
+    metadata:
+      labels:
+        app: ui
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: ui
+        image: sentinel-oms:local
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8501
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 1Gi
+        readinessProbe:
+          httpGet:
+            path: /_stcore/health
+            port: 8501
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /_stcore/health
+            port: 8501
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          httpGet:
+            path: /_stcore/health
+            port: 8501
+          periodSeconds: 5
+          failureThreshold: 60
+        command:
+        - streamlit
+        - run
+        - ui/app.py
+        - --server.address
+        - 0.0.0.0
+        - --server.port
+        - '8501'
+        env:
+        - name: SENTINEL_API_URL
+          valueFrom:
+            configMapKeyRef:
+              name: sentinel-config
+              key: SENTINEL_API_URL
+        - name: OMS_URL
+          valueFrom:
+            configMapKeyRef:
+              name: sentinel-config
+              key: OMS_URL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ui
+  namespace: sentinel-oms
+  labels:
+    app: ui
+spec:
+  selector:
+    app: ui
+  ports:
+  - port: 8501
+    targetPort: 8501

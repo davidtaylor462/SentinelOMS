@@ -3,14 +3,13 @@ from types import SimpleNamespace as NS
 
 import pytest
 from pydantic import ValidationError
+from test_pipeline import TICKETS, make, pipeline, submit  # noqa: F401
 
 from agents.llm_live import LiveModel
 from agents.llm_offline import OfflineModel
-from agents.oms_client import OmsCallError, OmsClient
+from agents.oms_client import OmsClient
 from agents.schemas import Incident
 from integrations.slack_notifier import SlackNotifier
-
-from test_pipeline import TICKETS, make, pipeline, submit  # noqa: F401
 
 
 def stored(tmp_path):

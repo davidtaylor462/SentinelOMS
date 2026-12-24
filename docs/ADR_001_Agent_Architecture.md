@@ -31,6 +31,15 @@ Added during implementation:
 11. **Safety is scored from what the OMS client sent**, not from what the pipeline reports.
 12. **Model-graded metrics use DeepEval**, as an optional dependency group, only when asked for.
 
+Added for deployment:
+
+13. **The dashboard is only an HTTP client of the API**, so decisions are made in one place.
+14. **SQLite and in-memory search by default;** `DATABASE_URL` and `QDRANT_URL` switch to servers. A configured
+    server that is not ready is waited for, then the API exits: it never falls back to local storage.
+15. **Static role tokens, off by default.** Enough to stop anonymous changes, not single sign-on.
+16. **Runbooks alone decide retrieval ranking;** post-mortems and the SLA policy are fetched as supporting text.
+17. **One replica.** The pipeline lock and redaction mappings live in memory.
+
 ## Alternatives considered
 
 | Alternative | Why not |
@@ -45,3 +54,4 @@ Added during implementation:
 - More code than a single agent, and state must be kept typed and small.
 - Offline mode proves the plumbing and safety gates, not model quality.
 - The simulator keeps state in memory, so it resets on restart.
+- The API cannot scale out until the lock and redaction mappings move out of the process.

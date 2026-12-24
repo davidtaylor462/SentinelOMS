@@ -37,7 +37,8 @@ def _result(checks, actions=(), escalate_after=False, reason=None) -> Assessment
     if not checks or failed:
         actions = []
         escalate_after = True
-        reason = f"Required checks failed: {', '.join(failed)}." if failed else "No runbook action applies, or no evidence was gathered."
+        reason = (f"Required checks failed: {', '.join(failed)}." if failed
+                  else "No runbook action applies, or no evidence was gathered.")
     elif escalate_after and reason is None:
         reason = "A person has to finish this case."
     return Assessment(checks=checks, actions=list(actions), escalate_after=escalate_after,
