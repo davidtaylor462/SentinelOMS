@@ -1,6 +1,6 @@
 # ADR 001: Agent architecture
 
-**Status:** Accepted, 2026-12-24. Not yet implemented (Phase 2).
+**Status:** Accepted, 2026-12-24. Implemented in Phase 2; the live model path is tested only against a fake client.
 
 ## Context
 
@@ -19,6 +19,14 @@ able to run it without a model API key.
 4. **Two model modes behind one interface:** live Claude, and offline scripted responses when no API key
    is set. Default models `claude-sonnet-5-6` and, for cheap steps, `claude-haiku-5-5`, both configurable.
 5. **The agent reaches the OMS only over HTTP**, the same way it would reach a real one.
+
+Added during implementation:
+
+6. **Code derives action parameters.** The model can recommend or decline, never choose a target or quantity.
+7. **Redaction and injection screening happen before anything is checkpointed.**
+8. **Approved actions are re-checked before they run.** If the evidence now implies something else, a person takes over.
+9. **Confidence** is the lower of the share of evidence checks passed and the model's rating, or 0 if a
+   required check fails.
 
 ## Alternatives considered
 

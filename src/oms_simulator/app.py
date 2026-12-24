@@ -65,6 +65,12 @@ def create_app(store: Store | None = None) -> FastAPI:
     async def adjust_inventory(sku: str, body: AdjustRequest) -> InventoryPosition:
         return store.adjust_inventory(sku, body.location_id, body.delta, body.reason, body.ledger)
 
+    @app.post("/oms/admin/fail-retries/{order_id}")
+    async def fail_retries(order_id: str) -> dict[str, str]:
+        """Test switch: make webhook retries for this order fail until reset."""
+        store.failing_retries.add(store.order(order_id).order_id)
+        return {"status": "retries will fail"}
+
     @app.post("/oms/admin/reset")
     async def reset() -> dict[str, str]:
         store.reset()

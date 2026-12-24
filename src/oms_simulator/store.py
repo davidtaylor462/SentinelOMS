@@ -30,12 +30,17 @@ class Store:
         self.inventory = {(p.sku, p.location_id): p for p in seed.inventory(now)}
         self.payments = {p.order_id: p for p in seed.payments(now)}
         self.logs: dict[str, list[LogEntry]] = {}
+        self.failing_retries: set[str] = set()
         for entry in seed.logs(now):
             self.logs.setdefault(entry.correlation_id, []).append(entry)
 
     def retry_webhook(self, order_id: str) -> Order:
         order = self.order(order_id)
         self._require_status(order, OrderStatus.ALLOCATED)
+        if order_id in self.failing_retries:
+            self._log(order.correlation_id, "3pl-gateway", "wms.pick_ticket_webhook",
+                      f"Pick ticket POST to {order.fulfillment_node} timed out.", 504)
+            raise OmsError("WEBHOOK_FAILED", 502, f"{order.fulfillment_node} did not accept the pick ticket.")
         order.status = OrderStatus.RELEASED
         self._log(order.correlation_id, "3pl-gateway", "wms.pick_ticket_webhook",
                   f"Pick ticket accepted by {order.fulfillment_node}.", 200)
